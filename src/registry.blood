@@ -1,0 +1,135 @@
+namespace httperrors
+
+pub const PROBLEM_JSON: str = "application/problem+json"
+pub const MAX_DEFINITIONS: u64 = 128
+pub const MAX_BASE_BYTES: u64 = 512
+pub const MAX_CODE_BYTES: u64 = 64
+pub const MAX_TITLE_BYTES: u64 = 160
+pub const MAX_DETAIL_BYTES: u64 = 1024
+
+/// Failures contain no keys, request values, or internal diagnostics.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidBase
+    InvalidCode
+    InvalidStatus
+    InvalidTitle
+    InvalidDetail
+    UnsafeDetail
+    DuplicateKey
+    DuplicateCode
+    TooManyDefinitions
+    UnknownKey
+    InvalidValidationStatus
+    MissingIssues
+    TooManyIssues
+    InvalidPointer
+    PointerTooLong
+}
+
+/// Public, application-authored metadata. Code becomes both a JSON extension
+/// and the final path component of the problem type URI.
+@derive(Eq, Show)
+pub struct Definition {
+    pub code: str
+    pub status: u16
+    pub title: str
+    pub detail: str = ""
+}
+
+/// A complete response payload. Send the body directly as JSON bytes.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16
+    pub content_type: str
+    pub body: str
+}
+
+priv struct Entry<K> {
+    priv key: K
+    priv definition: Definition
+}
+
+/// A bounded catalog keyed by application values, typically an enum.
+/// Keys are only compared for equality. They never enter the JSON encoder.
+pub struct Registry<K> {
+    priv base: str
+    priv entries: Vec<Entry<K>>
+}
+
+priv fn public_text(value: str, limit: u64) -> bool {
+    if value.len() > limit || std.text.trim_view(value).len() != value.len() { return false }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn valid_code(raw: [u8]) -> bool {
+    if raw.len() == 0 || raw.len() > MAX_CODE_BYTES || raw[0] < 'a' || raw[0] > 'z' { return false }
+    for b in raw {
+        if (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn validate(d: Definition) fails { Error } {
+    if !valid_code(d.code) { fail .InvalidCode }
+    if d.status < 400 || d.status > 599 { fail .InvalidStatus }
+    if d.title.is_empty() || !public_text(d.title, MAX_TITLE_BYTES) { fail .InvalidTitle }
+    if d.status >= 500 && !d.detail.is_empty() { fail .UnsafeDetail }
+    if !public_text(d.detail, MAX_DETAIL_BYTES) { fail .InvalidDetail }
+}
+
+// Keep type identifiers stable and safe for path concatenation. Require
+// an HTTPS origin and unreserved path characters without dot segments.
+priv fn type_base(value: str) -> str fails { Error } {
+    if value.len() > MAX_BASE_BYTES || !value.starts_with("https://") { fail .InvalidBase }
+    let raw: [u8] = value
+    for b in raw {
+        if !std.text.is_ascii_alnum(b) && std.bytes.find_byte_opt("-._~:/[]", b) is .None {
+            fail .InvalidBase
+        }
+    }
+    let url = try { std.url.parse_view(value)? } catch { _ => fail Error.InvalidBase }
+    if url.host.is_empty() || url.port == .Some(0) || value.ends_with(":") || value[8..].contains(":/") {
+        fail .InvalidBase
+    }
+    let parsed = try { std.url.parse(value)? } catch { _ => fail Error.InvalidBase }
+    if !url.host.eq_ignore_ascii_case(parsed.host) || url.path != parsed.path { fail .InvalidBase }
+    let path: [u8] = parsed.path
+    for b in path {
+        if b == ':' || b == '[' || b == ']' { fail .InvalidBase }
+    }
+    if parsed.path.contains("//") { fail .InvalidBase }
+    let end = if parsed.path.ends_with("/") { parsed.path.len() - 1 } else { parsed.path.len() }
+    "${parsed.origin()}${parsed.path[..end]}"
+}
+
+/// Create an empty catalog. One optional trailing slash is removed.
+pub fn Registry.new<K: Copy + Eq>(base: str) -> Registry<K> fails { Error } {
+    Registry<K> { base: type_base(base)?, entries: [] }
+}
+
+/// Validate and copy one definition. A failed registration leaves the
+/// previous catalog unchanged. Codes and keys must both be unique.
+pub fn Registry.register<K: Copy + Eq>(mut registry: Registry<K>, key: K, definition: Definition) fails { Error } {
+    validate(definition)?
+    for entry in registry.entries {
+        if entry.key == key { fail .DuplicateKey }
+        if entry.definition.code == definition.code { fail .DuplicateCode }
+    }
+    if registry.entries.len() == MAX_DEFINITIONS { fail .TooManyDefinitions }
+    registry.entries.push(Entry<K> { key, definition: definition.clone() })
+}
+
+/// Return a copy of the approved definition, or None for an unknown key.
+pub fn Registry.lookup<K: Copy + Eq>(registry: Registry<K>, key: K) -> Option<Definition> {
+    for entry in registry.entries {
+        if entry.key == key { return .Some(entry.definition.clone()) }
+    }
+    .None
+}
+
+/// Count the registered definitions.
+pub fn Registry.len<K>(registry: Registry<K>) -> u64 { registry.entries.len() }

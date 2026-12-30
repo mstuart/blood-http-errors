@@ -1,0 +1,10 @@
+namespace examples
+
+test "return a generic response for an unmapped key" {
+    let catalog = httperrors.Registry.new<u16>("https://api.test/problems")?
+    let reply = catalog.render(9132)
+    assert reply == httperrors.internal()
+    assert reply.status == 500
+    assert reply.body.contains("about:blank")
+    assert !reply.body.contains("9132")
+}

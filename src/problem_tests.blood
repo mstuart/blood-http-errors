@@ -1,0 +1,113 @@
+namespace httperrors
+
+priv fn sample_catalog() -> Registry<u8> fails { Error } {
+    let registry = Registry.new<u8>("https://api.example/problems")?
+    registry.register(1, Definition { code: "invalid", status: 422, title: "Check your input" })?
+    registry.register(2, Definition { code: "offline", status: 503, title: "Service unavailable" })?
+    registry
+}
+
+test "RFC 6901 string pointers escape each raw member name once" {
+    assert pointer([])? == ""
+    assert pointer([""])? == "/"
+    assert pointer(["items", "0", "a/b", "m~n"])? == "/items/0/a~1b/m~0n"
+    assert pointer(["~1", "~0", "~/"])? == "/~01/~00/~0~1"
+    assert pointer(["café", "a b", "%", "#", ""])? == "/café/a b/%/#/"
+}
+
+test "an ordered errors extension keeps repeated issues and the root pointer" {
+    let registry = sample_catalog()?
+    let issues: Vec<Issue> = [
+        Issue { pointer: "", reason: .Invalid },
+        Issue { pointer: "/items/1/name", reason: .Required },
+        Issue { pointer: "/items/1/name", reason: .Format },
+    ]
+    let reply = registry.validation(1, issues)?
+    assert reply.status == 422
+    assert reply.content_type == PROBLEM_JSON
+    let doc = std.json.decode<Document>(reply.body)?
+    assert doc.status == reply.status
+    assert doc.code == "invalid"
+    assert doc.errors.len() == 3
+    assert doc.errors[0].pointer == ""
+    assert doc.errors[1].pointer == "/items/1/name"
+    assert doc.errors[1].code == "required"
+    assert doc.errors[1].detail == "This field is required."
+    assert doc.errors[2].code == "format"
+    assert !registry.render(1).body.contains("\"errors\"")
+}
+
+test "field reasons have stable public codes and nonempty messages" {
+    let registry = sample_catalog()?
+    let reasons = [Reason.Required, .Type, .Format, .TooShort, .TooLong, .OutOfRange, .Conflict, .Invalid]
+    let codes = ["required", "type", "format", "too_short", "too_long", "out_of_range", "conflict", "invalid"]
+    for i in 0..8 {
+        let reply = registry.validation(1, [Issue { pointer: "/x", reason: reasons[i] }])?
+        let doc = std.json.decode<Document>(reply.body)?
+        assert doc.errors[0].code == codes[i]
+        assert !doc.errors[0].detail.is_empty()
+    }
+}
+
+test "the encoder escapes quotes and backslashes in field names" {
+    let registry = sample_catalog()?
+    let value = pointer(["x\",\"status\":500", "a\\b", "雪"])?
+    let reply = registry.validation(1, [Issue { pointer: value.clone(), reason: .Type }])?
+    let doc = std.json.decode<Document>(reply.body)?
+    assert doc.status == 422
+    assert doc.errors[0].pointer == value
+}
+
+test "malformed pointers and control characters fail before serialization" {
+    let registry = sample_catalog()?
+    for raw in ["items", "#/items", "~", "/a~", "/a~2", "/a~~0", "/a~é", "/a\tb", "/a\nb", "/\u{80}"] {
+        let issues: Vec<Issue> = [
+            Issue { pointer: "/ok", reason: .Required },
+            Issue { pointer: raw.clone(), reason: .Required },
+        ]
+        assert (try registry.validation(1, issues)) is .Err(.InvalidPointer)
+    }
+    assert (try pointer(["abc\r\n"])) is .Err(.InvalidPointer)
+    assert registry.len() == 2
+}
+
+test "pointer byte limit accounts for separators escaping and UTF-8" {
+    let registry = sample_catalog()?
+    let segment = std.text.repeat("é", (MAX_POINTER_BYTES - 2) / 2)
+    let exact = pointer(["$segment!"])?
+    assert exact.len() == MAX_POINTER_BYTES
+    let good = Issue { pointer: exact.clone(), reason: .Invalid }
+    assert registry.validation(1, [good])?.status == 422
+    let too_long = Issue { pointer: "$exact!", reason: .Invalid }
+    assert (try registry.validation(1, [too_long])) is .Err(.PointerTooLong)
+    assert (try pointer(["$segment!!"])) is .Err(.PointerTooLong)
+    assert (try pointer([std.text.repeat("~", MAX_POINTER_BYTES / 2)])) is .Err(.PointerTooLong)
+    let many: Vec<str> = []
+    for _ in 0..MAX_POINTER_BYTES { many.push("") }
+    assert pointer(many)?.len() == MAX_POINTER_BYTES
+    many.push("")
+    assert (try pointer(many)) is .Err(.PointerTooLong)
+}
+
+test "validation requires an approved client error and at least one issue" {
+    let registry = sample_catalog()?
+    let issues: Vec<Issue> = [Issue { pointer: "/password", reason: .Required }]
+    assert (try registry.validation(9, issues)) is .Err(.UnknownKey)
+    assert (try registry.validation(2, issues)) is .Err(.InvalidValidationStatus)
+    assert (try registry.validation(1, [])) is .Err(.MissingIssues)
+    assert !registry.render(2).body.contains("password")
+}
+
+test "validation allows the last issue and rejects an oversized list" {
+    let registry = sample_catalog()?
+    let issues: Vec<Issue> = []
+    for i in 0..MAX_ISSUES {
+        issues.push(Issue { pointer: "/items/$i", reason: .Invalid })
+    }
+    let reply = registry.validation(1, issues)?
+    let doc = std.json.decode<Document>(reply.body)?
+    assert doc.errors.len() == MAX_ISSUES
+    assert doc.errors[MAX_ISSUES - 1].pointer == "/items/${MAX_ISSUES - 1}"
+    issues.push(Issue { pointer: "/extra", reason: .Invalid })
+    assert (try registry.validation(1, issues)) is .Err(.TooManyIssues)
+}

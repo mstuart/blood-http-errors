@@ -1,0 +1,117 @@
+namespace httperrors
+
+pub const MAX_ISSUES: u64 = 32
+pub const MAX_POINTER_BYTES: u64 = 512
+
+/// Each reason selects a fixed public code and message. Never include the
+/// rejected value, exception text, or a filesystem path in a field pointer.
+@derive(Copy, Eq, Show)
+pub enum Reason { Required, Type, Format, TooShort, TooLong, OutOfRange, Conflict, Invalid }
+
+/// A JSON Pointer in string form, paired with a validation reason.
+@derive(Eq, Show)
+pub struct Issue {
+    pub pointer: str
+    pub reason: Reason
+}
+
+priv fn safe_pointer_text(value: str) fails { Error } {
+    if value.len() > MAX_POINTER_BYTES { fail .PointerTooLong }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { fail .InvalidPointer }
+    }
+}
+
+/// Build an RFC 6901 pointer from unescaped segments. An empty list targets
+/// the document root. A single empty segment points to the empty member name.
+pub fn pointer(segments: [str]) -> str fails { Error } {
+    if segments.len() > MAX_POINTER_BYTES { fail .PointerTooLong }
+    let out = ""
+    for part in segments {
+        safe_pointer_text(part)?
+        out.push("/")
+        out.push(part.replace("~", "~0").replace("/", "~1"))
+        if out.len() > MAX_POINTER_BYTES { fail .PointerTooLong }
+    }
+    out
+}
+
+priv fn check_pointer(value: str) fails { Error } {
+    safe_pointer_text(value)?
+    let raw: [u8] = value
+    if raw.len() > 0 && raw[0] != '/' { fail .InvalidPointer }
+    let at = 0u64
+    while at < raw.len() {
+        if raw[at] == '~' {
+            at += 1
+            if at == raw.len() || (raw[at] != '0' && raw[at] != '1') { fail .InvalidPointer }
+        }
+        at += 1
+    }
+}
+
+@derive(std.Json)
+priv struct FieldProblem {
+    pointer: str
+    code: str
+    detail: str
+}
+
+@derive(std.Json)
+priv struct Document {
+    @std.Json(rename: "type") kind: str
+    title: str
+    status: u16
+    @std.Json(omit_empty: true) code: str = ""
+    @std.Json(omit_empty: true) detail: str = ""
+    @std.Json(omit_empty: true) errors: Vec<FieldProblem> = []
+}
+
+priv fn field_problem(issue: Issue) -> FieldProblem fails { Error } {
+    check_pointer(issue.pointer)?
+    let (code, detail) = match issue.reason {
+        .Required => ("required", "This field is required."),
+        .Type => ("type", "Use the expected data type."),
+        .Format => ("format", "Use the expected format."),
+        .TooShort => ("too_short", "The value is too short."),
+        .TooLong => ("too_long", "The value is too long."),
+        .OutOfRange => ("out_of_range", "The value is outside the allowed range."),
+        .Conflict => ("conflict", "The value conflicts with another field."),
+        .Invalid => ("invalid", "The value is invalid."),
+    }
+    FieldProblem { pointer: issue.pointer.clone(), code, detail }
+}
+
+priv fn reply(doc: Document) -> Reply {
+    Reply { status: doc.status, content_type: PROBLEM_JSON, body: std.json.encode(doc) }
+}
+
+priv fn document(base: str, move d: Definition) -> Document {
+    let kind = "$base/${d.code}"
+    Document { kind, title: move d.title, status: d.status, code: move d.code, detail: move d.detail }
+}
+
+/// Return a generic 500 with no application metadata or diagnostic text.
+pub fn internal() -> Reply {
+    reply(Document { kind: "about:blank", title: "Internal Server Error", status: 500 })
+}
+
+/// Render an approved problem or fall back to internal() for an unknown key.
+pub fn Registry.render<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply {
+    let .Some(definition) = registry.lookup(key) else { return internal() }
+    reply(document(registry.base, move definition))
+}
+
+/// Add an ordered errors extension to a registered 4xx problem. All pointers
+/// must pass validation before the function returns a response.
+pub fn Registry.validation<K: Copy + Eq>(
+    registry: Registry<K>, key: K, issues: [Issue],
+) -> Reply fails { Error } {
+    let .Some(definition) = registry.lookup(key) else { fail .UnknownKey }
+    if definition.status >= 500 { fail .InvalidValidationStatus }
+    if issues.is_empty() { fail .MissingIssues }
+    if issues.len() > MAX_ISSUES { fail .TooManyIssues }
+    let doc = document(registry.base, move definition)
+    for issue in issues { doc.errors.push(field_problem(issue)?) }
+    reply(doc)
+}

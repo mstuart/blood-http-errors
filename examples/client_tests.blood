@@ -1,0 +1,16 @@
+namespace examples
+
+test "send the encoded document through Blood HTTP" {
+    let reply = httperrors.internal()
+    let response = http.Response {
+        status: reply.status,
+        content_type: move reply.content_type,
+        headers: "",
+        body: .Text(move reply.body),
+    }
+    assert response.status == 500
+    assert response.content_type == http.PROBLEM_MEDIA_TYPE
+    let .Text(body) = response.body else { assert false; return }
+    let problem = std.json.decode<http.ProblemDetails>(body)?
+    assert problem.status == .Some(response.status)
+}

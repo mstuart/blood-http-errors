@@ -1,0 +1,13 @@
+namespace examples
+
+test "point to a field inside an array" {
+    let catalog = httperrors.Registry.new<u8>("https://api.test/problems")?
+    catalog.register(1, httperrors.Definition {
+        code: "invalid_order", status: 422, title: "Check the order",
+    })?
+    let path = httperrors.pointer(["items", "0", "quantity"])?
+    let issue = httperrors.Issue { pointer: path, reason: .OutOfRange }
+    let reply = catalog.validation(1, [issue])?
+    assert reply.body.contains("/items/0/quantity")
+    assert reply.body.contains("out_of_range")
+}

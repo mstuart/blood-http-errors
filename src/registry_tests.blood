@@ -1,0 +1,179 @@
+namespace httperrors
+
+@derive(Copy, Eq)
+priv enum Domain { Missing, Invalid, Offline, Secret }
+
+priv fn missing() -> Definition {
+    Definition {
+        code: "user_missing", title: "User not found", status: 404,
+        detail: "Check the account ID.",
+    }
+}
+
+test "a typed key produces a problem document with consistent status" {
+    let registry = Registry.new<Domain>("https://API.example:443/problems/")?
+    assert registry.len() == 0
+    registry.register(.Missing, missing())?
+    assert registry.len() == 1
+    assert registry.lookup(.Missing) == .Some(missing())
+    assert registry.lookup(.Invalid) == .None
+    let result = registry.render(.Missing)
+    assert result.status == 404
+    assert result.content_type == "application/problem+json"
+    let doc = std.json.decode<Document>(result.body)?
+    assert doc.kind == "https://api.example/problems/user_missing"
+    assert doc.status == result.status
+    assert doc.title == "User not found"
+    assert doc.detail == "Check the account ID."
+    assert doc.code == "user_missing"
+    assert !result.body.contains("\"errors\"")
+}
+
+test "unknown keys never reveal the key or other approved definitions" {
+    let registry = Registry.new<Domain>("https://api.example/problems")?
+    registry.register(.Missing, missing())?
+    let result = registry.render(.Secret)
+    assert result == internal()
+    assert result.status == 500
+    assert result.content_type == PROBLEM_JSON
+    let doc = std.json.decode<Document>(result.body)?
+    assert doc.kind == "about:blank"
+    assert doc.title == "Internal Server Error"
+    assert doc.status == 500
+    assert !result.body.contains("Secret")
+    assert !result.body.contains("user_missing")
+    assert !result.body.contains("\"code\"")
+    assert !result.body.contains("\"detail\"")
+    assert !result.body.contains("\"errors\"")
+}
+
+test "server errors reject detail and allow an approved public title" {
+    let registry = Registry.new<Domain>("https://api.example")?
+    let d = Definition {
+        code: "unavailable", status: 503, title: "Service unavailable",
+        detail: "db_password=secret",
+    }
+    assert (try registry.register(.Offline, d)) is .Err(.UnsafeDetail)
+    assert registry.len() == 0
+    assert registry.render(.Offline) == internal()
+    d.detail = ""
+    registry.register(.Offline, d)?
+    let reply = registry.render(.Offline)
+    assert reply.status == 503
+    assert !reply.body.contains("detail")
+    assert !reply.body.contains("secret")
+    assert std.json.decode<Document>(reply.body)?.kind == "https://api.example/unavailable"
+}
+
+test "registered metadata is copied and serialized with JSON escaping" {
+    let registry = Registry.new<u8>("https://api.example:8443/help/v1")?
+    let d = Definition {
+        code: "bad-input_2", status: 400,
+        title: "Check \"café\" \\ account",
+        detail: "Try a different value for \"x\", \"status\":999.",
+    }
+    registry.register(1, d)?
+    d.title = "private"
+    d.status = 500
+    let result = registry.render(1)
+    let doc = std.json.decode<Document>(result.body)?
+    assert doc.kind == "https://api.example:8443/help/v1/bad-input_2"
+    assert doc.title == "Check \"café\" \\ account"
+    assert doc.status == 400
+    assert doc.detail == d.detail
+    assert !result.body.contains("private")
+}
+
+test "duplicate keys and duplicate public codes cannot overwrite a registration" {
+    let registry = Registry.new<u8>("https://api.example/problems")?
+    registry.register(1, missing())?
+    let original = registry.render(1)
+    let changed = Definition { code: "gone", status: 410, title: "Gone" }
+    assert (try registry.register(1, changed)) is .Err(.DuplicateKey)
+    assert (try registry.register(2, missing())) is .Err(.DuplicateCode)
+    assert registry.len() == 1
+    assert registry.render(1) == original
+    assert registry.render(2) == internal()
+    registry.register(2, changed)?
+    assert registry.render(2).status == 410
+}
+
+test "only error statuses can be registered" {
+    let registry = Registry.new<u16>("https://api.example")?
+    for code in [0u16, 101, 200, 301, 399, 600, 65535] {
+        let d = Definition { code: "invalid", status: code, title: "Invalid" }
+        assert (try registry.register(code, d)) is .Err(.InvalidStatus)
+    }
+    for code in [400u16, 499, 500, 599] {
+        registry.register(code, Definition { code: "error_$code", status: code, title: "Error" })?
+        assert registry.render(code).status == code
+    }
+}
+
+test "public code grammar and byte lengths apply before insertion" {
+    let registry = Registry.new<u8>("https://api.example")?
+    let d = missing()
+    for bad in ["", "Upper", "-name", "_name", "9name", "..", "a/b", "a?x=1", "x#y", "a b",
+        "a.b", "a%2fb", "a:b", "café", "line\nbreak"] {
+        d.code = bad.clone()
+        assert (try registry.register(1, d)) is .Err(.InvalidCode)
+    }
+    d.code = std.text.repeat("a", MAX_CODE_BYTES + 1)
+    assert (try registry.register(1, d)) is .Err(.InvalidCode)
+    d.code = std.text.repeat("a", MAX_CODE_BYTES)
+    d.title = std.text.repeat("é", MAX_TITLE_BYTES / 2)
+    d.detail = std.text.repeat("é", MAX_DETAIL_BYTES / 2)
+    registry.register(1, d)?
+    d.title.push("x")
+    assert (try registry.register(2, d)) is .Err(.InvalidTitle)
+    d.title = "OK"
+    d.detail.push("x")
+    assert (try registry.register(2, d)) is .Err(.InvalidDetail)
+}
+
+test "control bytes and edge whitespace are invalid in public descriptions" {
+    let registry = Registry.new<u8>("https://api.example")?
+    let d = missing()
+    for bad in [" ", " leading", "trailing ", "next\nheader", "x\tvalue", "\u{0}", "a\u{7F}b", "a\u{9F}b"] {
+        d.title = bad.clone()
+        assert (try registry.register(1, d)) is .Err(.InvalidTitle)
+        d.title = "OK"
+        d.detail = bad.clone()
+        assert (try registry.register(1, d)) is .Err(.InvalidDetail)
+    }
+    d.title = ""
+    assert (try registry.register(1, d)) is .Err(.InvalidTitle)
+    assert registry.len() == 0
+}
+
+test "unsafe or ambiguous type bases fail at construction" {
+    for bad in ["", "http://host", "HTTPS://host", "https:/host", "https://", "https:///path",
+        "https://api.example:/x", "https://user@host", "https://@host", "https://api.example:0/x", "https://api.example:65536",
+        "https://api.example/path?token=1", "https://api.example/path#section", "https://api.example/%2F",
+        "https://api.example/a/../b", "https://api.example/./b", "https://api.example//x",
+        "https://api.example/x:y", "https://api.example/a[b]", "https://api.example/path with space",
+        "https://api.example\\evil", "https://api.example/é", "https://api.example/\tname"] {
+        assert (try Registry.new<u8>(bad)) is .Err(.InvalidBase)
+    }
+}
+
+test "base URI limit includes the optional trailing slash" {
+    let root = "https://api.example/"
+    let path = std.text.repeat("z", MAX_BASE_BYTES - root.len())
+    let registry = Registry.new<u8>("$root$path")?
+    registry.register(1, missing())?
+    assert std.json.decode<Document>(registry.render(1).body)?.kind == "$root$path/user_missing"
+    assert (try Registry.new<u8>("$root$path/")) is .Err(.InvalidBase)
+}
+
+test "full registry preserves every existing definition" {
+    let registry = Registry.new<u64>("https://api.example")?
+    for i in 0..MAX_DEFINITIONS {
+        registry.register(i, Definition { code: "e$i", status: 400, title: "Error $i" })?
+    }
+    assert registry.len() == MAX_DEFINITIONS
+    assert (try registry.register(MAX_DEFINITIONS, missing())) is .Err(.TooManyDefinitions)
+    for i in 0..MAX_DEFINITIONS {
+        assert registry.lookup(i) is .Some(d) && d.code == "e$i"
+    }
+}

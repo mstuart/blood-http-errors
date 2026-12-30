@@ -1,0 +1,15 @@
+namespace examples
+
+@derive(Copy, Eq)
+priv enum OrderError { Missing, Storage }
+
+test "map a missing order to a public problem" {
+    let catalog = httperrors.Registry.new<OrderError>("https://api.test/problems")?
+    catalog.register(.Missing, httperrors.Definition {
+        code: "order_missing", status: 404, title: "Order not found",
+    })?
+    let reply = catalog.render(.Missing)
+    assert reply.status == 404
+    assert reply.content_type == "application/problem+json"
+    assert reply.body.contains("https://api.test/problems/order_missing")
+}
