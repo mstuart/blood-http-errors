@@ -1,34 +1,12 @@
 # blood-http-errors
 
-Map application errors to [RFC 9457 problem details](https://www.rfc-editor.org/rfc/rfc9457) with a catalog of approved public messages. The `httperrors` package returns an HTTP status, the `application/problem+json` media type, and an encoded JSON body. Unknown keys produce a generic 500 response.
+[![Blood checks](https://github.com/mstuart/blood-http-errors/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/mstuart/blood-http-errors/actions/workflows/check.yml)
 
-[Get started](docs/pages/start.md) · [Error handling guide](docs/pages/guide.md) · [API reference](docs/pages/api.md) · [Examples](examples/)
+Turn a Blood error key into an HTTP status, media type, and [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem document. Register the messages clients may see.
 
-## Install in an application
-
-Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Git, and a C compiler supported by Blood. The library has no package dependencies and requests no capabilities.
-
-Start with a Git checkout of `blood-http-errors`. If you downloaded a source archive, extract it to a new directory and create a local revision there first.
-
-```sh
-git init -b main
-git add -- src package.blood package.lock LICENSE
-git commit -m "Import blood-http-errors 0.1.0"
-```
-
-From your application's root, replace the example path with the absolute path to that checkout. Use a path without spaces.
-
-```sh
-lib=/absolute/path/to/blood-http-errors
-blood pkg add "file://$lib" --name=httperrors --rev="$(git -C "$lib" rev-parse HEAD)"
-blood check --frozen
-```
-
-For a shared project, use a Git URL accessible to every developer and CI runner. The remote must contain the pinned commit. Commit `package.blood` and `package.lock` together.
+[Install](#install-in-an-application) · [Get started](docs/pages/start.md) · [Problem details](docs/pages/guide.md) · [API reference](docs/pages/api.md) · [Examples](#run-all-examples)
 
 ## Map an application error
-
-Save this test as `registry_tests.blood` in your application's source directory. Change the namespace to match your package name.
 
 ```blood
 namespace examples
@@ -48,72 +26,78 @@ test "map a missing order to a public problem" {
 }
 ```
 
-Run `blood test --engine native --frozen`. The test verifies that a missing order produces a 404 response with a stable problem type. The JSON `status` member and the HTTP status come from the same definition.
+A missing order returns HTTP 404. The public code `order_missing` identifies the problem in both the JSON body and the type URI. The enum key stays in the application.
 
-Register definitions at startup. At the request boundary, map each application error to a catalog key. The key must support `Copy` and `Eq`. The catalog compares keys without converting them to text. Your application's public `code` becomes both a JSON extension and the final segment of the problem type URI.
-
-Use `catalog.lookup(key)` to check a mapping before serving traffic. For an unknown key, `catalog.render(key)` returns the same generic response as `httperrors.internal()`. The [fallback example](examples/fallback_tests.blood) checks that the private key stays out of the response.
-
-## Report invalid fields
-
-Use `catalog.validation` for a registered 4xx problem. It adds an ordered `errors` array. Each entry includes an [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) in string form, a code, and a message selected by the reason.
-
-```blood
-namespace examples
-
-test "point to a field inside an array" {
-    let catalog = httperrors.Registry.new<u8>("https://api.test/problems")?
-    catalog.register(1, httperrors.Definition {
-        code: "invalid_order", status: 422, title: "Check the order",
-    })?
-    let path = httperrors.pointer(["items", "0", "quantity"])?
-    let issue = httperrors.Issue { pointer: path, reason: .OutOfRange }
-    let reply = catalog.validation(1, [issue])?
-    assert reply.body.contains("/items/0/quantity")
-    assert reply.body.contains("out_of_range")
+```json
+{
+  "type": "https://api.test/problems/order_missing",
+  "title": "Order not found",
+  "status": 404,
+  "code": "order_missing"
 }
 ```
 
-The pointer `/items/0/quantity` identifies the quantity on the first item. Pass raw segments to `pointer`. It escapes each tilde as `~0` and each slash as `~1`. An empty list targets the document root.
+## Install in an application
 
-Use approved schema names in pointers. Keep rejected values and internal diagnostics out of titles, details, codes, and paths. The library checks syntax and size. Your application decides which information is safe to publish.
+Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Git, and a C compiler supported by Blood. The library has no package dependencies and requires no capabilities.
+
+Run these commands from the directory containing your application's `package.blood`. The first fetch needs network access.
+
+```sh
+blood pkg add https://github.com/mstuart/blood-http-errors.git --name=httperrors --rev=fb1db8b452c0ee9a17e8834e467f1f3d2368ae04
+blood check --frozen
+```
+
+Commit `package.blood` and `package.lock` together. To run the example, save [`registry_tests.blood`](examples/registry_tests.blood) in your application's source directory, match the namespace to your package name, and run `blood test --engine native --frozen`.
+
+## Report invalid fields
+
+Register definitions at startup. Use `render(key)` for one problem or [`validation(key, issues)`](examples/validation_tests.blood) to add an ordered `errors` array to a 4xx problem. Build each JSON Pointer from [raw path segments](examples/pointer_tests.blood) and choose a fixed reason such as `.Required`.
 
 ## Send the response
 
-Set the HTTP status and `Content-Type` from the returned `Reply`. Send `reply.body` directly. Encoding it again turns the document into a JSON string. Supply any additional HTTP headers your status requires, such as `WWW-Authenticate` for a 401.
+Set the response status and `Content-Type` from `Reply`. Send `reply.body` directly. A second JSON encoding turns the document into a string. Supply any required headers, such as `WWW-Authenticate` for a 401. The [Blood HTTP example](examples/client_tests.blood) decodes a generic response with `http.ProblemDetails`.
 
-Blood's official `http` package already provides `ProblemDetails` and `ProblemPolicy`. The catalog adds typed lookup, a stable public code, and a fixed vocabulary for field errors. See the [HTTP integration example](examples/client_tests.blood) for a response that Blood's `http.ProblemDetails` decoder can read.
+| If you need to | Use |
+| --- | --- |
+| Check a mapping before serving traffic | `lookup(key)` returns `.None` for an unknown key. |
+| Send a problem for an unknown key | `render(key)` returns a [generic 500](examples/fallback_tests.blood) with type `about:blank`. |
+| Recover when validation fails | Record diagnostics privately and send `httperrors.internal()`. |
 
 ## Catalog rules
 
-| Input | Rule |
-| --- | --- |
-| Base URI | Up to 512 bytes. Use `https://`, an ASCII host, an optional nonzero port, and a path of unreserved characters separated by single slashes. Omit credentials, query strings, and fragments. |
-| Definitions | Up to 128 entries. Both keys and codes must be unique. |
-| Code | Up to 64 bytes. Start with a lowercase ASCII letter. Continue with lowercase letters, digits, hyphens, or underscores. |
-| Status | 400 through 599 |
-| Title | Required, up to 160 bytes |
-| Detail | Optional for 4xx responses, up to 1,024 bytes. Nonempty 5xx detail fails registration with `UnsafeDetail`. |
-| Validation | 1 through 32 issues. Each encoded pointer can contain up to 512 bytes. |
+Use an HTTPS base URI and up to 128 unique keys and codes. Choose statuses from 400 through 599. Custom detail is available only for 4xx responses. Each validation response accepts 1 through 32 issues.
 
-Titles and details reject control characters and leading or trailing ASCII whitespace. A rejected registration leaves the catalog unchanged. Validation fails for an unknown key, a server error, or an invalid issue list. Use `internal()` when the application cannot produce a valid public response.
+Review every public string, including titles and field names. The library checks syntax and size. It cannot detect secrets in an approved message. See [catalog rules](docs/pages/guide.md#catalog-rules) and [error handling](docs/pages/api.md#error).
+
+## Run all examples
+
+From the repository root, run the [example project](examples/) with its [pinned dependencies](examples/package.blood). The first run needs GitHub access.
+
+```sh
+cd examples
+blood pkg lock
+blood check --frozen
+blood test --engine native --frozen
+```
+
+Expect `passed=5` and `failed=0`. To test local changes, return to the repository root and run `bash scripts/check-examples.sh`.
 
 ## Verify the package
 
-From the library root, run the tests and the consumer examples.
+Run the tests from the root of this repository.
 
 ```sh
 blood check --frozen --offline
-blood lint --frozen
 blood test --engine native --frozen --offline
 bash scripts/check-examples.sh
 ```
 
-The script tests the registry in an isolated application, then adds Blood's official `http` package for the integration example. The first fetch needs access to the package repository.
+The script runs the first test without capabilities, then fetches Blood's official `http` package for the integration example. Allow Git access to the official repository. The tests use local fixtures.
 
 ## Build the documentation
 
-Use Node.js 24, npm, and Info-ZIP's `zip` command. From the library root, run the following commands and open [the local site](http://127.0.0.1:4189).
+Use Node.js 24, npm, and Info-ZIP's `zip` command. If Chromium is already installed, set `CHROMIUM_PATH` to its executable and skip the browser installation.
 
 ```sh
 cd docs
@@ -124,4 +108,8 @@ npm test
 npm start
 ```
 
-[MIT license](LICENSE)
+`npm run check` runs Ultracite. `npm test` builds the site and runs the browser tests. By default, `npm start` serves `http://127.0.0.1:4189`.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,7 @@
+namespace examples
+
+test "address a field with punctuation in its name" {
+    assert httperrors.pointer(["a/b", "~name"])? == "/a~1b/~0name"
+    assert httperrors.pointer([""])? == "/"
+    assert httperrors.pointer([])? == ""
+}

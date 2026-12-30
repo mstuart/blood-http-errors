@@ -1,8 +1,6 @@
 # Problem guide
 
-Map internal errors to public problem details and help clients correct invalid fields.
-
-Run `bash scripts/check-examples.sh` in the library root to try each example in a separate consumer package. Start with the [installation instructions](start.md).
+Build a [catalog of public messages](start.md#map-an-application-error) at startup. When a request fails validation, use the same catalog to identify the problem and point clients to the fields they can correct.
 
 ## Report invalid fields
 
@@ -24,7 +22,37 @@ test "point to a field inside an array" {
 }
 ```
 
-The pointer `/items/0/quantity` identifies the quantity on the first item. Pass raw segments to `pointer`. It escapes each tilde as `~0` and each slash as `~1`. An empty list targets the document root.
+The response has HTTP status 422 and media type `application/problem+json`. The `errors` extension preserves issue order. The pointer `/items/0/quantity` identifies the quantity on the first item.
+
+```json
+{
+  "type": "https://api.test/problems/invalid_order",
+  "title": "Check the order",
+  "status": 422,
+  "code": "invalid_order",
+  "errors": [
+    {
+      "pointer": "/items/0/quantity",
+      "code": "out_of_range",
+      "detail": "The value is outside the allowed range."
+    }
+  ]
+}
+```
+
+## Escape field names
+
+Use a separate segment for every object member or array index. Pass raw segments to `pointer`. It escapes each tilde as `~0` and each slash as `~1`. An empty list targets the document root.
+
+```blood
+namespace examples
+
+test "address a field with punctuation in its name" {
+    assert httperrors.pointer(["a/b", "~name"])? == "/a~1b/~0name"
+    assert httperrors.pointer([""])? == "/"
+    assert httperrors.pointer([])? == ""
+}
+```
 
 Use approved schema names in pointers. Keep rejected values and internal diagnostics out of titles, details, codes, and paths. The library checks syntax and size. Your application decides which information is safe to publish.
 
@@ -50,7 +78,7 @@ Titles and details reject control characters and leading or trailing ASCII white
 
 ## Return a generic response for an unmapped key
 
-Return a generic problem if a new application error reaches the server before you add a mapping.
+If a new application error reaches the server before you register it, `render` returns a generic 500. Use `lookup` to detect a missing definition when you need to alert the team. The `validation` method fails with `UnknownKey` for the same key.
 
 ```blood
 namespace examples
@@ -67,7 +95,7 @@ test "return a generic response for an unmapped key" {
 
 ## Send the encoded document through Blood HTTP
 
-Copy the status, media type and body into the official HTTP response. Decode the result with the standard problem details type.
+The [example script](start.md#verify-your-checkout) installs the official HTTP package in a temporary application. This test builds a response and decodes its body as `http.ProblemDetails` to verify that its status agrees with the HTTP status.
 
 ```blood
 namespace examples

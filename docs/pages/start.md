@@ -1,47 +1,31 @@
 # Get started
 
-Map application errors to safe RFC 9457 problem details in Blood, including field validation failures.
-
-<!-- download -->
-
-## Verify your checkout
-
-Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Git, and a supported C compiler. Extract the source archive and run these commands in the library directory.
-
-```sh
-blood pkg fetch
-blood check --frozen
-blood test --engine native --frozen
-bash scripts/check-examples.sh
-```
-
-The script uses a temporary application and a fresh package cache. Allow Git access to fetch any dependencies. The examples use local fixtures.
+Turn a Blood error key into an HTTP status, media type, and [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem document. Register the messages clients may see. This example runs as a native test without a live server.
 
 ## Install in an application
 
-Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Git, and a C compiler supported by Blood. The library has no package dependencies and requests no capabilities.
+Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Git, and a C compiler supported by Blood. The library has no package dependencies and requires no capabilities.
 
-Start with a Git checkout of `blood-http-errors`. If you downloaded a source archive, extract it to a new directory and create a local revision there first.
-
-```sh
-git init -b main
-git add -- src package.blood package.lock LICENSE
-git commit -m "Import blood-http-errors 0.1.0"
-```
-
-From your application's root, replace the example path with the absolute path to that checkout. Use a path without spaces.
+If you already have a Blood application, open its root directory and skip the setup block. To try the example in a new directory, create a package named `examples`.
 
 ```sh
-lib=/absolute/path/to/blood-http-errors
-blood pkg add "file://$lib" --name=httperrors --rev="$(git -C "$lib" rev-parse HEAD)"
-blood check --frozen
+mkdir examples
+cd examples
+git init
+printf '%s\n' 'Package { name: "examples", toolchain: "0.0.27", caps: [] }' > package.blood
 ```
 
-For a shared project, use a Git URL accessible to every developer and CI runner. The remote must contain the pinned commit. Commit `package.blood` and `package.lock` together.
+Add the public Git dependency at a fixed revision. Allow network access for the first fetch.
+
+```sh
+blood pkg add https://github.com/mstuart/blood-http-errors.git --name=httperrors --rev=fb1db8b452c0ee9a17e8834e467f1f3d2368ae04
+```
+
+Check that `package.blood` lists `httperrors` and that `package.lock` records the revision. Commit both files together in a shared application.
 
 ## Map an application error
 
-Save this test as `registry_tests.blood` in your application's source directory. Change the namespace to match your package name.
+Save this test as `registry_tests.blood` next to the new manifest. For an existing application, use its source directory and change `namespace examples` to match the package name.
 
 ```blood
 namespace examples
@@ -61,10 +45,55 @@ test "map a missing order to a public problem" {
 }
 ```
 
-Run `blood test --engine native --frozen`. The test verifies that a missing order produces a 404 response with a stable problem type. The JSON `status` member and the HTTP status come from the same definition.
+Check the package and run the test from the application root.
 
-Register definitions at startup. At the request boundary, map each application error to a catalog key. The key must support `Copy` and `Eq`. The catalog compares keys without converting them to text. Your application's public `code` becomes both a JSON extension and the final segment of the problem type URI.
+```sh
+blood check --frozen
+blood test --engine native --frozen
+```
 
-Use `catalog.lookup(key)` to check a mapping before serving traffic. For an unknown key, `catalog.render(key)` returns the same generic response as `httperrors.internal()`. The fallback example checks that the private key stays out of the response.
+The new package should report one passing test. A missing order returns HTTP 404. The public code `order_missing` identifies the problem in both the JSON body and the type URI. The enum key stays in the application.
 
-Read the [guide](guide.md) for more examples and the [API reference](api.md) for signatures.
+```json
+{
+  "type": "https://api.test/problems/order_missing",
+  "title": "Order not found",
+  "status": 404,
+  "code": "order_missing"
+}
+```
+
+Register definitions once at startup. The key type must support `Copy` and `Eq`. Here, `.Storage` has no definition. Calling `catalog.render(.Storage)` would return a generic 500. Use `catalog.lookup` to check for missing definitions before serving traffic.
+
+See the [guide](guide.md) for integration examples and the [API reference](api.md) for limits and failures.
+
+## Run all examples
+
+You can run the [example project](https://github.com/mstuart/blood-http-errors/tree/main/examples) with its own `package.blood`. Extract the example ZIP into an empty directory and run these commands there. Git needs access to GitHub for the first install.
+
+<!-- examples -->
+
+```sh
+git init -q
+blood pkg lock
+blood check --frozen
+blood test --engine native --frozen
+```
+
+Expect `passed=5` and `failed=0`. Once the dependencies are cached, rerun the tests with `blood test --engine native --frozen --offline`.
+
+## Verify your checkout
+
+To test the library itself, use the [public repository](https://github.com/mstuart/blood-http-errors) or extract the source archive below.
+
+<!-- download -->
+
+Run these commands from the library root.
+
+```sh
+blood check --frozen --offline
+blood test --engine native --frozen --offline
+bash scripts/check-examples.sh
+```
+
+The script runs the first test without capabilities, then fetches Blood's official `http` package for the integration example. Allow Git access to the official repository. The tests use local fixtures.

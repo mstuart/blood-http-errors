@@ -4,7 +4,17 @@ Use the `httperrors` namespace with Blood 0.0.27. The [guide](guide.md) shows ho
 
 ## Limits
 
-Use only reviewed, public messages in the registry. A registration with a 5xx status cannot contain custom detail. Keep private values and diagnostics in your application logs.
+A registry holds up to 128 definitions. Each validation response accepts 1 through 32 issues. Text limits count UTF-8 bytes.
+
+| Input          | Maximum length                                             |
+| -------------- | ---------------------------------------------------------- |
+| HTTPS base URI | 512 bytes                                                  |
+| Code           | 64 bytes                                                   |
+| Title          | 160 bytes                                                  |
+| Detail         | 1,024 bytes on 4xx responses. Omit it on 5xx responses.    |
+| Pointer        | 512 bytes after adding separators and JSON Pointer escapes |
+
+Use only reviewed, public messages. See [catalog rules](guide.md#catalog-rules) for the accepted characters and status ranges.
 
 ## Functions and methods
 
@@ -18,7 +28,7 @@ pub fn Registry.len<K>(registry: Registry<K>) -> u64
 
 ### Registry.lookup
 
-Return a copy of the approved definition, or None for an unknown key.
+Return a copy of the approved definition, or `.None` for an unknown key.
 
 ```text
 pub fn Registry.lookup<K: Copy + Eq>(registry: Registry<K>, key: K) -> Option<Definition>
@@ -42,7 +52,7 @@ pub fn Registry.register<K: Copy + Eq>(mut registry: Registry<K>, key: K, defini
 
 ### Registry.render
 
-Render an approved problem or fall back to internal() for an unknown key.
+Render a registered problem with `type`, `title`, `status`, and `code`. The encoder omits an empty `detail`. Unknown keys return the same response as `internal()`.
 
 ```text
 pub fn Registry.render<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply
@@ -50,15 +60,17 @@ pub fn Registry.render<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply
 
 ### Registry.validation
 
-Add an ordered errors extension to a registered 4xx problem. All pointers must pass validation before the function returns a response.
+Add an ordered `errors` extension to a registered 4xx problem. Repeated issues remain in the array. All pointers must pass validation before the function returns a response.
 
 ```text
-pub fn Registry.validation<K: Copy + Eq>( registry: Registry<K>, key: K, issues: [Issue], ) -> Reply fails { Error }
+pub fn Registry.validation<K: Copy + Eq>(
+    registry: Registry<K>, key: K, issues: [Issue],
+) -> Reply fails { Error }
 ```
 
 ### internal
 
-Return a generic 500 with no application metadata or diagnostic text.
+Return a generic 500 with type `about:blank` and title `Internal Server Error`. The JSON contains only `type`, `title`, and `status`.
 
 ```text
 pub fn internal() -> Reply
@@ -111,9 +123,21 @@ pub enum Error {
 }
 ```
 
+| Error                                   | How to proceed                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------------- |
+| `InvalidBase`                           | Check the HTTPS origin and path. Remove credentials, dot segments, query, and fragment. |
+| `InvalidCode`, `InvalidStatus`          | Use a lowercase public identifier and an HTTP status from 400 through 599.              |
+| `InvalidTitle`, `InvalidDetail`         | Check byte length and whitespace. Remove control characters. Supply a nonempty title.   |
+| `UnsafeDetail`                          | Remove custom detail from a 5xx definition.                                             |
+| `DuplicateKey`, `DuplicateCode`         | Assign a distinct key and code to each definition.                                      |
+| `TooManyDefinitions`                    | Keep each catalog within 128 entries.                                                   |
+| `UnknownKey`, `InvalidValidationStatus` | Register a 4xx definition before reporting field issues.                                |
+| `MissingIssues`, `TooManyIssues`        | Supply 1 through 32 issues or use `render` for a problem without issues.                |
+| `InvalidPointer`, `PointerTooLong`      | Build the pointer from raw segments and check its escaped length.                       |
+
 ### Issue
 
-A JSON Pointer in string form, paired with a validation reason.
+A JSON Pointer in string form, paired with a validation reason. Use the empty string for the root. Other pointers must begin with `/`. Only `~0` and `~1` are valid tilde escapes. The library rejects control characters and does not inspect the original JSON document.
 
 ```text
 pub struct Issue {
@@ -129,6 +153,17 @@ Each reason selects a fixed public code and message. Never include the rejected 
 ```text
 pub enum Reason { Required, Type, Format, TooShort, TooLong, OutOfRange, Conflict, Invalid }
 ```
+
+| Reason       | Public code    | Public detail                           |
+| ------------ | -------------- | --------------------------------------- |
+| `Required`   | `required`     | This field is required.                 |
+| `Type`       | `type`         | Use the expected data type.             |
+| `Format`     | `format`       | Use the expected format.                |
+| `TooShort`   | `too_short`    | The value is too short.                 |
+| `TooLong`    | `too_long`     | The value is too long.                  |
+| `OutOfRange` | `out_of_range` | The value is outside the allowed range. |
+| `Conflict`   | `conflict`     | The value conflicts with another field. |
+| `Invalid`    | `invalid`      | The value is invalid.                   |
 
 ### Registry
 
