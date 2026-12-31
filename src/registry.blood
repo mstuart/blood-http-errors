@@ -133,3 +133,20 @@ pub fn Registry.lookup<K: Copy + Eq>(registry: Registry<K>, key: K) -> Option<De
 
 /// Count the registered definitions.
 pub fn Registry.len<K>(registry: Registry<K>) -> u64 { registry.entries.len() }
+
+/// Resolve an exact public code within this registry. Never infer an unknown key.
+pub fn Registry.key_for_code<K: Copy + Eq>(registry: Registry<K>, code: str) -> Option<K> {
+    if !valid_code(code) { return .None }
+    for entry in registry.entries {
+        if entry.definition.code == code { return .Some(entry.key) }
+    }
+    .None
+}
+
+/// Get a type URI for documentation or links without serializing a response.
+pub fn Registry.type_uri<K: Copy + Eq>(registry: Registry<K>, key: K) -> str fails { Error } {
+    for entry in registry.entries {
+        if entry.key == key { return "${registry.base}/${entry.definition.code}" }
+    }
+    fail .UnknownKey
+}

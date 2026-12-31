@@ -27,16 +27,20 @@ priv fn safe_pointer_text(value: str) fails { Error } {
 pub fn pointer(segments: [str]) -> str fails { Error } {
     if segments.len() > MAX_POINTER_BYTES { fail .PointerTooLong }
     let out = ""
-    for part in segments {
-        safe_pointer_text(part)?
-        out.push("/")
-        out.push(part.replace("~", "~0").replace("/", "~1"))
-        if out.len() > MAX_POINTER_BYTES { fail .PointerTooLong }
-    }
+    for part in segments { append_member(mut out, part)? }
     out
 }
 
-priv fn check_pointer(value: str) fails { Error } {
+priv fn append_member(mut out: str, part: str) fails { Error } {
+    safe_pointer_text(part)?
+    let escaped = part.replace("~", "~0").replace("/", "~1")
+    if escaped.len() >= MAX_POINTER_BYTES - out.len() { fail .PointerTooLong }
+    out.push("/")
+    out.push(escaped)
+}
+
+/// Validate an already encoded JSON Pointer without constructing a reply.
+pub fn check_pointer(value: str) fails { Error } {
     safe_pointer_text(value)?
     let raw: [u8] = value
     if raw.len() > 0 && raw[0] != '/' { fail .InvalidPointer }
@@ -98,8 +102,8 @@ pub fn internal() -> Reply {
 
 /// Render an approved problem or fall back to internal() for an unknown key.
 pub fn Registry.render<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply {
-    let .Some(definition) = registry.lookup(key) else { return internal() }
-    reply(document(registry.base, move definition))
+    let .Ok(result) = try registry.render_checked(key) else { return internal() }
+    result
 }
 
 /// Add an ordered errors extension to a registered 4xx problem. All pointers
@@ -114,4 +118,38 @@ pub fn Registry.validation<K: Copy + Eq>(
     let doc = document(registry.base, move definition)
     for issue in issues { doc.errors.push(field_problem(issue)?) }
     reply(doc)
+}
+
+/// Decode a string-form pointer. Decode ~1 first so ~01 remains literal ~1.
+pub fn pointer_segments(value: str) -> Vec<str> fails { Error } {
+    check_pointer(value)?
+    let parts: Vec<str> = []
+    let raw: [u8] = value
+    let start = 1u64
+    while start <= raw.len() {
+        let end = start
+        while end < raw.len() && raw[end] != '/' { end += 1 }
+        parts.push(value[start..end].clone().replace("~1", "/").replace("~0", "~"))
+        start = end + 1
+    }
+    parts
+}
+
+/// Append one raw member to an encoded parent without escaping the parent again.
+pub fn pointer_child(parent: str, member: str) -> str fails { Error } {
+    check_pointer(parent)?
+    let out = parent.clone()
+    append_member(mut out, member)?
+    out
+}
+
+/// Create a field issue from raw path components, including the empty root path.
+pub fn Issue.at(segments: [str], reason: Reason) -> Issue fails { Error } {
+    Issue { pointer: pointer(segments)?, reason }
+}
+
+/// Report missing registrations explicitly when checking an application catalog.
+pub fn Registry.render_checked<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply fails { Error } {
+    let .Some(definition) = registry.lookup(key) else { fail .UnknownKey }
+    reply(document(registry.base, move definition))
 }

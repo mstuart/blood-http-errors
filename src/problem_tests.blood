@@ -111,3 +111,35 @@ test "validation allows the last issue and rejects an oversized list" {
     issues.push(Issue { pointer: "/extra", reason: .Invalid })
     assert (try registry.validation(1, issues)) is .Err(.TooManyIssues)
 }
+
+test "pointer decoding preserves empty names and never interprets escapes twice" {
+    assert pointer_segments("")?.is_empty()
+    assert pointer_segments("/")? == [""]
+    assert pointer_segments("//~01/~1~0/雪/%2F/")? == ["", "~1", "/~", "雪", "%2F", ""]
+    for field in ["", "/", "~", "~01", "a/b", "雪", "x y", "#"] {
+        let value = pointer(["", field.clone(), ""])?
+        assert pointer(pointer_segments(value)?)? == value
+    }
+    for bad in ["/~", "/~2", "/~雪", "/a\t", "#/root"] {
+        assert (try pointer_segments(bad)) is .Err(.InvalidPointer)
+        assert (try pointer_child(bad, "x")) is .Err(.InvalidPointer)
+    }
+}
+
+test "child construction charges the escaped suffix to the parent budget" {
+    let prefix = std.text.repeat("/", MAX_POINTER_BYTES - 3)
+    let full = pointer_child(prefix, "/")?
+    assert full.len() == MAX_POINTER_BYTES
+    check_pointer(full)?
+    assert (try pointer_child(full, "")) is .Err(.PointerTooLong)
+    assert pointer_child("/~1", "~0")? == "/~1/~00"
+    assert (try pointer_child("", "x\n")) is .Err(.InvalidPointer)
+}
+
+test "raw issue paths survive serialization and decoding" {
+    let issues = [Issue.at([], .Required)?, Issue.at(["items", "a/b", "雪~"], .Type)?]
+    let doc = std.json.decode<Document>(sample_catalog()?.validation(1, issues)?.body)?
+    assert doc.errors[0].pointer == ""
+    assert doc.errors[1].pointer == "/items/a~1b/雪~0"
+    assert (try Issue.at(["bad\n"], .Format)) is .Err(.InvalidPointer)
+}

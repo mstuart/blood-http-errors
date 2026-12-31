@@ -117,3 +117,9 @@ test "send the encoded document through Blood HTTP" {
 ```
 
 See the [API reference](api.md) for the complete list of declarations.
+
+## Reuse a nested validation path
+
+Use `pointer(["items", "0"])` to construct a parent once. Then `pointer_child(parent, "a/b")` produces `/items/0/a~1b`. Passing the encoded parent as a raw member would escape its separators. If you know the whole path, `Issue.at(["items", "0", "a/b"], .Required)` builds the issue directly.
+
+Decode with `pointer_segments` when mapping a field issue back to form controls. The pointer `/~01` names the literal member `~1`. The empty pointer names the entire document, while `/` names a single empty member. Only use public field names.
