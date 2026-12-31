@@ -18,6 +18,62 @@ Use only reviewed, public messages. See [catalog rules](guide.md#catalog-rules) 
 
 ## Functions and methods
 
+### Registry.render_checked
+
+Return the same reply as `render` for known keys. Unknown keys fail with `UnknownKey` for callers checking catalog coverage.
+
+```text
+pub fn Registry.render_checked<K: Copy + Eq>(registry: Registry<K>, key: K) -> Reply fails { Error }
+```
+
+### Registry.key_for_code
+
+Look up a public code by exact spelling. Invalid and unknown codes both return `.None`.
+
+```text
+pub fn Registry.key_for_code<K: Copy + Eq>(registry: Registry<K>, code: str) -> Option<K>
+```
+
+### Registry.type_uri
+
+Obtain the normalized problem type URI without serializing a response. Missing registrations fail with `UnknownKey`.
+
+```text
+pub fn Registry.type_uri<K: Copy + Eq>(registry: Registry<K>, key: K) -> str fails { Error }
+```
+
+### Issue.at
+
+Build an issue from raw path components and a reason. An empty list refers to the document root.
+
+```text
+pub fn Issue.at(segments: [str], reason: Reason) -> Issue fails { Error }
+```
+
+### check_pointer
+
+Validate a string-form pointer before passing it to a downstream consumer. URI fragments and malformed escapes fail.
+
+```text
+pub fn check_pointer(value: str) fails { Error }
+```
+
+### pointer_child
+
+Extend an encoded parent by one unescaped member. Both the separator and escaped member count against the final byte limit.
+
+```text
+pub fn pointer_child(parent: str, member: str) -> str fails { Error }
+```
+
+### pointer_segments
+
+Decode a validated pointer to raw names. The root has no segments. Empty names, literal percent signs and escaped tildes survive round trips.
+
+```text
+pub fn pointer_segments(value: str) -> Vec<str> fails { Error }
+```
+
 ### Registry.len
 
 Count the registered definitions.

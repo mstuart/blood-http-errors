@@ -177,3 +177,18 @@ test "full registry preserves every existing definition" {
         assert registry.lookup(i) is .Some(d) && d.code == "e$i"
     }
 }
+
+test "catalog queries match normalized type URIs and fail closed on unknown values" {
+    let registry = Registry.new<Domain>("https://API.example:443/problems/")?
+    registry.register(.Missing, missing())?
+    assert registry.key_for_code("user_missing") == .Some(.Missing)
+    for code in ["USER_MISSING", "", "user", "user_missing ", "secret"] {
+        assert registry.key_for_code(code).is_none()
+    }
+    let result = registry.render_checked(.Missing)?
+    assert result == registry.render(.Missing)
+    assert registry.type_uri(.Missing)? == std.json.decode<Document>(result.body)?.kind
+    assert (try registry.type_uri(.Secret)) is .Err(.UnknownKey)
+    assert (try registry.render_checked(.Secret)) is .Err(.UnknownKey)
+    assert registry.render(.Secret) == internal()
+}
